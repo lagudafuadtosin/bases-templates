@@ -1,1 +1,1 @@
-New in a base embedded in a note with ![[Name.base]] now makes the note from the template too. A view named in the link, like ![[Name.base#View]], or picked in the embed's own menu uses that view's template.
+A note made with Ctrl+N, or the New note button, right after clicking in a base stays a plain note. The template is used for notes made with New in the base, Enter on New, or the + in a group. Bases: Add item from the command palette makes a plain note.

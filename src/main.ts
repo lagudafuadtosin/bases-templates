@@ -29,7 +29,11 @@ export default class BasesTemplatesPlugin extends Plugin {
     this.addSettingTab(new BasesTemplatesTab(this.app, this));
 
     // Which base the person is using. Watched in the capture phase, so it is seen before the base acts on it.
-    const note = (evt: Event) => {
+    const note = (evt: UIEvent) => {
+      // Only the latest click or key press counts, so a note made after using anything else is left alone
+      this.lastBase = null;
+      // A shortcut like Ctrl+N makes a note of its own, not one through the base
+      if (evt.instanceOf(KeyboardEvent) && (evt.ctrlKey || evt.metaKey || evt.altKey)) return;
       const target = evt.target instanceof Node ? evt.target : null;
       if (!target) return;
       // A base embedded in a note with ![[Name.base]] sits inside that note's tab, not a base tab
@@ -54,7 +58,8 @@ export default class BasesTemplatesPlugin extends Plugin {
       }
     };
     this.registerDomEvent(activeDocument, "pointerdown", note, { capture: true });
-    this.registerDomEvent(activeDocument, "keydown", note, { capture: true });
+    // On the window, so shortcuts like Ctrl+N are seen too: Obsidian handles them before they reach the document
+    this.registerDomEvent(activeWindow, "keydown", note, { capture: true });
 
     this.app.workspace.onLayoutReady(() => {
       this.registerEvent(this.app.vault.on("create", (file) => {
