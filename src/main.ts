@@ -1,4 +1,4 @@
-import { App, FuzzySuggestModal, Notice, Plugin, PluginSettingTab, Setting, TFile, moment, parseYaml, type SettingDefinitionItem } from "obsidian";
+import { App, FuzzySuggestModal, Notice, Plugin, PluginSettingTab, QueryController, Setting, TFile, moment, parseYaml, requireApiVersion, type FileManager, type SettingDefinitionItem } from "obsidian";
 import { appendBody, fillPlaceholders, findRule, mergeProps, splitFrontmatter, type Rule } from "./template";
 
 // Bases Templates: the New button in a base makes the note from a template chosen for that base, or for
@@ -12,55 +12,31 @@ interface Settings {
 
 const DEFAULTS: Settings = { rules: [], folder: "Templates" };
 
-// A note made within this many milliseconds of a click or key press inside a base counts as made by it.
-const WINDOW = 3000;
-
 interface TemplaterApi {
   write_template_to_file(template: TFile, file: TFile): Promise<void>;
 }
 
+type FrontmatterProcessor = (frontmatter: Record<string, unknown>, file?: TFile) => void;
+
+interface BasesNewItemMenu {
+  app: App;
+  query?: { file?: TFile };
+  viewConfig?: { name?: string };
+  queryController?: { viewName?: string; viewContainerEl?: HTMLElement };
+  open: (this: BasesNewItemMenu, name?: string, processFrontmatter?: FrontmatterProcessor) => Promise<void>;
+}
+
+interface BasesController extends QueryController {
+  newItemMenu?: BasesNewItemMenu;
+}
+
 export default class BasesTemplatesPlugin extends Plugin {
   settings: Settings = DEFAULTS;
-  // The base (and view) the person last clicked or typed in, and when
-  private lastBase: { base: string; view: string; at: number } | null = null;
 
   async onload() {
     await this.loadSettings();
     this.addSettingTab(new BasesTemplatesTab(this.app, this));
-
-    // Which base the person is using. Watched in the capture phase, so it is seen before the base acts on it.
-    const note = (evt: Event) => {
-      const target = evt.target instanceof Node ? evt.target : null;
-      if (!target) return;
-      // A base embedded in a note with ![[Name.base]] sits inside that note's tab, not a base tab
-      const embed = (target.instanceOf(Element) ? target : target.parentElement)?.closest(".bases-embed");
-      if (embed) {
-        if (embed.querySelector(".split-groups")) return;
-        const [link, linkView = ""] = (embed.getAttribute("src") ?? "").split("#");
-        const from = this.app.workspace.getActiveFile()?.path ?? "";
-        const base = link ? this.app.metadataCache.getFirstLinkpathDest(link, from) : null;
-        // The view picked in the embed's own menu, or the one named in the link
-        const view = embed.querySelector(".bases-toolbar-views-menu")?.textContent?.trim() || linkView;
-        if (base) this.lastBase = { base: base.path, view, at: Date.now() };
-        return;
-      }
-      for (const leaf of this.app.workspace.getLeavesOfType("bases")) {
-        if (!leaf.view.containerEl.contains(target)) continue;
-        // Split groups views make their own notes from their own template, so they are left alone
-        if (leaf.view.containerEl.querySelector(".split-groups")) return;
-        const state = leaf.getViewState().state as { file?: string; viewName?: string } | undefined;
-        if (state?.file) this.lastBase = { base: state.file, view: state.viewName ?? "", at: Date.now() };
-        return;
-      }
-    };
-    this.registerDomEvent(activeDocument, "pointerdown", note, { capture: true });
-    this.registerDomEvent(activeDocument, "keydown", note, { capture: true });
-
-    this.app.workspace.onLayoutReady(() => {
-      this.registerEvent(this.app.vault.on("create", (file) => {
-        if (file instanceof TFile && file.extension === "md") void this.onCreate(file);
-      }));
-    });
+    this.installCreationHook();
 
     this.addCommand({
       id: "choose-template-for-view",
@@ -82,19 +58,99 @@ export default class BasesTemplatesPlugin extends Plugin {
     return state?.file ? { base: state.file, view: state.viewName ?? "" } : null;
   }
 
-  private async onCreate(file: TFile) {
-    const from = this.lastBase;
-    if (!from || Date.now() - from.at > WINDOW) return;
-    const rule = findRule(this.settings.rules, from.base, from.view);
-    if (!rule) return;
-    // Only a brand new note: anything that already has a body was not made by New
-    if (splitFrontmatter(await this.app.vault.read(file)).body.trim()) return;
+  private getNewItemMenu(): BasesNewItemMenu | undefined {
+    for (const leaf of this.app.workspace.getLeavesOfType("bases")) {
+      const { controller } = leaf.view as { controller?: BasesController };
+      if (controller?.newItemMenu) return controller.newItemMenu;
+    }
+
+    // An embed can be the only open base. A detached controller lets us find the shared menu
+    // prototype without opening a tab or waiting for a view to render.
+    const { internalPlugins } = this.app as unknown as {
+      internalPlugins?: { plugins: { bases?: { instance?: unknown } } };
+    };
+    const bases = internalPlugins?.plugins.bases?.instance;
+    if (!bases || typeof QueryController !== "function") return;
+    const Controller = QueryController as unknown as new (
+      app: App, plugin: unknown, container: HTMLElement, currentFile: null,
+    ) => BasesController;
+    const controller = new Controller(this.app, bases, createDiv(), null);
+    try {
+      controller.load();
+      return controller.newItemMenu;
+    } finally {
+      controller.unload();
+    }
+  }
+
+  private installCreationHook() {
+    const menu = this.getNewItemMenu();
+    if (!menu) return;
+    const prototype = Object.getPrototypeOf(menu) as BasesNewItemMenu;
+    const nativeOpen = prototype.open;
+    if (typeof nativeOpen !== "function") return;
+
+    const getProcessingFile = requireApiVersion("1.15.1") ? undefined : this.trackFrontmatterFile();
+    const { app, settings } = this;
+    const applyRule = this.applyRule.bind(this);
+    let active = true;
+    const open: BasesNewItemMenu["open"] = async function (this: BasesNewItemMenu, name, processFrontmatter) {
+      const base = this.query?.file;
+      const view = this.viewConfig?.name ?? this.queryController?.viewName ?? "";
+      const splitGroups = this.queryController?.viewContainerEl?.querySelector(".split-groups");
+      const rule = active && this.app === app && base?.extension === "base" && !splitGroups
+        ? findRule(settings.rules, base.path, view)
+        : null;
+      if (!rule) return nativeOpen.call(this, name, processFrontmatter);
+
+      // The native callback gives us the file for this particular New action. Apply the template
+      // after Obsidian commits the defaults it derives from the base, view and group.
+      let file: TFile | undefined;
+      await nativeOpen.call(this, name, (frontmatter, createdFile) => {
+        file = createdFile ?? getProcessingFile?.();
+        processFrontmatter?.(frontmatter, createdFile);
+      });
+      if (active && file?.extension === "md") await applyRule(rule, file);
+    };
+    prototype.open = open;
+    this.register(() => {
+      active = false;
+      if (prototype.open === open) prototype.open = nativeOpen;
+    });
+  }
+
+  private trackFrontmatterFile(): () => TFile | undefined {
+    // Older Bases versions pass only frontmatter to the callback. Associate it with the file
+    // while Obsidian runs that callback synchronously, including on mobile.
+    const manager = this.app.fileManager;
+    const descriptor = Object.getOwnPropertyDescriptor(manager, "processFrontMatter");
+    const nativeProcess = manager.processFrontMatter.bind(manager);
+    let processingFile: TFile | undefined;
+    const process: FileManager["processFrontMatter"] = (file, callback, options) =>
+      nativeProcess(file, (frontmatter: Record<string, unknown>) => {
+        const previous = processingFile;
+        processingFile = file;
+        try {
+          callback(frontmatter);
+        } finally {
+          processingFile = previous;
+        }
+      }, options);
+    manager.processFrontMatter = process;
+    this.register(() => {
+      if (manager.processFrontMatter !== process) return;
+      if (descriptor) Object.defineProperty(manager, "processFrontMatter", descriptor);
+      else Reflect.deleteProperty(manager, "processFrontMatter");
+    });
+    return () => processingFile;
+  }
+
+  private async applyRule(rule: Rule, file: TFile) {
     const template = this.app.vault.getFileByPath(rule.template);
     if (!template) {
       new Notice(`Bases Templates: the template ${rule.template} was not found.`);
       return;
     }
-    this.lastBase = null; // one note per click
     try {
       await this.apply(template, file);
     } catch (err) {
