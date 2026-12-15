@@ -60,9 +60,19 @@ export default class BasesTemplatesPlugin extends Plugin {
         return;
       }
     };
-    this.registerDomEvent(activeDocument, "pointerdown", note, { capture: true });
-    // On the window, so shortcuts like Ctrl+N are seen too: Obsidian handles them before they reach the document
-    this.registerDomEvent(activeWindow, "keydown", note, { capture: true });
+    // Watched in every Obsidian window, not only the one in front when the plugin loads: after an update from
+    // Settings, which has a window of its own, that one is the Settings window.
+    const watched = new WeakSet<Window>();
+    const watch = (win: Window) => {
+      if (watched.has(win)) return;
+      watched.add(win);
+      this.registerDomEvent(win.document, "pointerdown", note, { capture: true });
+      // On the window, so shortcuts like Ctrl+N are seen too: Obsidian handles them before they reach the document
+      this.registerDomEvent(win, "keydown", note, { capture: true });
+    };
+    watch(this.app.workspace.containerEl.win);
+    this.app.workspace.iterateAllLeaves((leaf) => watch(leaf.view.containerEl.win));
+    this.registerEvent(this.app.workspace.on("window-open", (win) => watch(win.win)));
 
     this.app.workspace.onLayoutReady(() => {
       this.registerEvent(this.app.vault.on("create", (file) => {
