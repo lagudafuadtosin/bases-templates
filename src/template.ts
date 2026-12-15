@@ -27,6 +27,8 @@ export function splitFrontmatter(text: string): { yaml: string | null; body: str
 
 // Fills the same placeholders as Obsidian's own Templates: {{title}}, {{date}}, {{time}}, and
 // {{date:FORMAT}} / {{time:FORMAT}} with a moment.js format. `format` turns a format into text for now.
+const placeholders = () => /{{\s*(title|date|time)\s*(?::\s*([^}]*?))?\s*}}/gi;
+
 export function fillPlaceholders(
   text: string,
   title: string,
@@ -34,12 +36,15 @@ export function fillPlaceholders(
   dateFormat = "YYYY-MM-DD",
   timeFormat = "HH:mm",
 ): string {
-  return text.replace(/{{\s*(title|date|time)\s*(?::\s*([^}]*?))?\s*}}/gi, (_m, what: string, fmt?: string) => {
+  return text.replace(placeholders(), (_m, what: string, fmt?: string) => {
     const w = what.toLowerCase();
     if (w === "title") return title;
     return format(fmt && fmt.trim() ? fmt.trim() : w === "date" ? dateFormat : timeFormat);
   });
 }
+
+// Whether the text has a {{title}} placeholder, with or without a format.
+export const hasTitle = (text: string) => [...text.matchAll(placeholders())].some((m) => m[1].toLowerCase() === "title");
 
 const empty = (v: unknown) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
 
@@ -66,18 +71,10 @@ export function appendBody(current: string, templateBody: string): string {
   return head + rest;
 }
 
-// Replace the rendered template body only if it has not been edited.
-// Preserve the note's existing frontmatter exactly.
-export function updateTitlePlaceholders(
-  current: string,
-  oldBody: string,
-  newBody: string,
-): string {
+// Swaps the body filled from the template for the new one, only while the person has not edited it.
+// The frontmatter stays exactly as it is.
+export function updateTitlePlaceholders(current: string, oldBody: string, newBody: string): string {
   const { body } = splitFrontmatter(current);
-
   if (body !== oldBody) return current;
-
-  const prefix = current.slice(0, current.length - body.length);
-
-  return prefix + newBody;
+  return current.slice(0, current.length - body.length) + newBody;
 }

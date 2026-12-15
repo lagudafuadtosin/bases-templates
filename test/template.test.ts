@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { findRule, splitFrontmatter, fillPlaceholders, mergeProps, appendBody, updateTitlePlaceholders, type Rule } from "../src/template";
+import { findRule, splitFrontmatter, fillPlaceholders, mergeProps, appendBody, hasTitle, updateTitlePlaceholders, type Rule } from "../src/template";
 
 const rules: Rule[] = [
   { base: "Books.base", view: "", template: "Templates/Book.md" },
@@ -88,4 +88,11 @@ test("renaming does not overwrite an edited note body", () => {
   const current = "# Untitled\n\nMy personal notes.";
 
   assert.equal(updateTitlePlaceholders(current, oldBody, newBody), current);
+});
+
+test("only a title placeholder marks a note for the rename update", () => {
+  assert.equal(hasTitle("# {{title}}"), true);
+  assert.equal(hasTitle("# {{ Title }}"), true);
+  assert.equal(hasTitle("Made {{date}} at {{time:HH:mm}}"), false);
+  assert.equal(hasTitle("No placeholders"), false);
 });

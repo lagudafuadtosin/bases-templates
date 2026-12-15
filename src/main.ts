@@ -1,5 +1,5 @@
 import { App, FuzzySuggestModal, Notice, Plugin, PluginSettingTab, Setting, TFile, moment, parseYaml, type SettingDefinitionItem } from "obsidian";
-import { appendBody, fillPlaceholders, findRule, mergeProps, splitFrontmatter, updateTitlePlaceholders, type Rule } from "./template";
+import { appendBody, fillPlaceholders, findRule, hasTitle, mergeProps, splitFrontmatter, updateTitlePlaceholders, type Rule } from "./template";
 
 // Bases Templates: the New button in a base makes the note from a template chosen for that base, or for
 // one view in it. Notes made any other way are left alone.
@@ -24,15 +24,8 @@ export default class BasesTemplatesPlugin extends Plugin {
   // The base (and view) the person last clicked or typed in, and when
   private lastBase: { base: string; view: string; at: number } | null = null;
 
-  private pendingTitles = new WeakMap<
-    TFile,
-    {
-      title: string;
-      template: string;
-      format: (fmt: string) => string;
-      ready: Promise<void>;
-    }
-  >();
+  // Notes just made from a template with {{title}}, so the first rename can put the new name in the body
+  private pendingTitles = new WeakMap<TFile, { title: string; template: string; format: (fmt: string) => string; ready: Promise<void> }>();
 
   async onload() {
     await this.loadSettings();
@@ -75,12 +68,9 @@ export default class BasesTemplatesPlugin extends Plugin {
       this.registerEvent(this.app.vault.on("create", (file) => {
         if (file instanceof TFile && file.extension === "md") void this.onCreate(file);
       }));
-      this.registerEvent(
-        this.app.vault.on("rename", (file, oldPath) => {
-          if (file instanceof TFile && file.extension === "md")
-            void this.onRename(file, oldPath);
-        }),
-      );
+      this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
+        if (file instanceof TFile && file.extension === "md") void this.onRename(file, oldPath);
+      }));
     });
 
     this.addCommand({
@@ -132,38 +122,17 @@ export default class BasesTemplatesPlugin extends Plugin {
 
     try {
       await pending.ready;
-
       if (this.pendingTitles.get(file) !== pending) return;
       this.pendingTitles.delete(file);
-
-      const newTitle = file.basename;
-
-      if (newTitle === pending.title) return;
-
-      const oldBody = appendBody(
-        "",
-        splitFrontmatter(
-          fillPlaceholders(pending.template, pending.title, pending.format),
-        ).body,
-      );
-
-      const newBody = appendBody(
-        "",
-        splitFrontmatter(
-          fillPlaceholders(pending.template, newTitle, pending.format),
-        ).body,
-      );
-
+      if (file.basename === pending.title) return;
+      const bodyFor = (title: string) => appendBody("", splitFrontmatter(fillPlaceholders(pending.template, title, pending.format)).body);
+      const oldBody = bodyFor(pending.title);
+      const newBody = bodyFor(file.basename);
       if (oldBody === newBody) return;
-
-      await this.app.vault.process(file, (data) =>
-        updateTitlePlaceholders(data, oldBody, newBody),
-      );
+      await this.app.vault.process(file, (data) => updateTitlePlaceholders(data, oldBody, newBody));
     } catch (err) {
       this.pendingTitles.delete(file);
-      new Notice(
-        `Bases Templates could not update the title of ${file.basename}: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      new Notice(`Bases Templates could not update the title of ${file.basename}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -181,7 +150,8 @@ export default class BasesTemplatesPlugin extends Plugin {
       });
       return;
     }
-    // Preserve the original date and time for any subsequent title correction.
+    // Typed here so the check holds where moment's own types are not installed. One moment for the note,
+    // so a later title update keeps the same date and time.
     const now = (moment as unknown as () => { format(fmt: string): string })();
     const format = (fmt: string) => now.format(fmt);
     const title = file.basename;
@@ -191,24 +161,13 @@ export default class BasesTemplatesPlugin extends Plugin {
     const ready = Promise.resolve().then(async () => {
       if (yaml) {
         const props = (parseYaml(yaml) as Record<string, unknown> | null) ?? {};
-        await this.app.fileManager.processFrontMatter(
-          file,
-          (fm: Record<string, unknown>) => {
-            Object.assign(fm, mergeProps(fm, props));
-          },
-        );
+        await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+          Object.assign(fm, mergeProps(fm, props));
+        });
       }
-      if (body.trim())
-        await this.app.vault.process(file, (data) => appendBody(data, body));
+      if (body.trim()) await this.app.vault.process(file, (data) => appendBody(data, body));
     });
-
-    const tracksTitle = /{{\s*title\s*(?::\s*[^}]*?)?\s*}}/i.test(
-      splitFrontmatter(text).body,
-    );
-
-    if (tracksTitle) {
-      this.pendingTitles.set(file, { title, template: text, format, ready });
-    }
+    if (hasTitle(splitFrontmatter(text).body)) this.pendingTitles.set(file, { title, template: text, format, ready });
 
     try {
       await ready;
