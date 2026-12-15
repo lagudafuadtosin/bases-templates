@@ -1,1 +1,1 @@
-A note made with Ctrl+N, or the New note button, right after clicking in a base stays a plain note. The template is used for notes made with New in the base, Enter on New, or the + in a group. Bases: Add item from the command palette makes a plain note.
+A note made with New in a base right after updating the plugin gets its template again, without restarting Obsidian. Thanks to @ralphalberti for the report.
