@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { findRule, splitFrontmatter, fillPlaceholders, mergeProps, appendBody, type Rule } from "../src/template";
+import { findRule, splitFrontmatter, fillPlaceholders, mergeProps, appendBody, updateTitlePlaceholders, type Rule } from "../src/template";
 
 const rules: Rule[] = [
   { base: "Books.base", view: "", template: "Templates/Book.md" },
@@ -49,4 +49,43 @@ test("the template body goes under the frontmatter of a new note", () => {
   assert.equal(appendBody("", "## Notes\n"), "## Notes\n");
   assert.equal(appendBody("---\nstatus: x\n---\n", "\n## Notes\n"), "---\nstatus: x\n---\n## Notes\n");
   assert.equal(appendBody("---\nstatus: x\n---\nAlready here", "## Notes"), "---\nstatus: x\n---\nAlready here\n\n## Notes");
+});
+
+test("title placeholder follows a note rename", () => {
+  const template = "# {{title}}\n\nThis book is called {{title}}.";
+  const format = (fmt: string) => `<${fmt}>`;
+
+  const oldBody = fillPlaceholders(template, "Untitled", format);
+  const newBody = fillPlaceholders(template, "Dune", format);
+
+  assert.equal(
+    updateTitlePlaceholders(oldBody, oldBody, newBody),
+    "# Dune\n\nThis book is called Dune.",
+  );
+});
+
+test("renaming preserves YAML, dates, and unrelated text", () => {
+  const template =
+    "# {{title}}\n\nCreated: {{date}}\n\nThe word Untitled appears here intentionally.";
+  const format = (_fmt: string) => "2026-12-13";
+
+  const oldBody = fillPlaceholders(template, "Untitled", format);
+  const newBody = fillPlaceholders(template, "Dracula Test", format);
+
+  const yaml = "---\nstatus: to read\n---\n";
+  const current = yaml + oldBody;
+
+  assert.equal(
+    updateTitlePlaceholders(current, oldBody, newBody),
+    yaml +
+      "# Dracula Test\n\nCreated: 2026-12-13\n\nThe word Untitled appears here intentionally.",
+  );
+});
+
+test("renaming does not overwrite an edited note body", () => {
+  const oldBody = "# Untitled";
+  const newBody = "# Dracula Test";
+  const current = "# Untitled\n\nMy personal notes.";
+
+  assert.equal(updateTitlePlaceholders(current, oldBody, newBody), current);
 });
