@@ -65,3 +65,19 @@ export function appendBody(current: string, templateBody: string): string {
   const rest = body.trim() ? `${body.trimEnd()}\n\n${templateBody.trimStart()}` : templateBody.replace(/^\s*\n/, "");
   return head + rest;
 }
+
+// Replace the rendered template body only if it has not been edited.
+// Preserve the note's existing frontmatter exactly.
+export function updateTitlePlaceholders(
+  current: string,
+  oldBody: string,
+  newBody: string,
+): string {
+  const { body } = splitFrontmatter(current);
+
+  if (body !== oldBody) return current;
+
+  const prefix = current.slice(0, current.length - body.length);
+
+  return prefix + newBody;
+}
